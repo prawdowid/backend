@@ -18,7 +18,7 @@ import { searchSources } from "../sources";
 import { searchDisinfoCases } from "./euvsdisinfo";
 import { searchWeb } from "./search";
 import { wikidataEvidence } from "./wikidata";
-import { commonFactEvidence, currencyEvidence, electionRoundEvidence } from "./facts";
+import { commonFactEvidence, currencyEvidence, electionRoundEvidence, isFutureClaim } from "./facts";
 import { discoverNews } from "./news-discovery";
 import { searchCorpusDocuments } from "./corpus-docs";
 import { fetchWithProxy } from "../modules/proxy";
@@ -1039,7 +1039,7 @@ function fallbackVerdict(claim: ClaimInput, asOf: string, limitation: string): C
         !ctx.offline &&
         !evidence.some((item) => item.relation === "supports" || item.relation === "refutes")
     ) {
-        const currency = currencyEvidence(claim, retrievedAt);
+        const currency = isFutureClaim(claim, retrievedAt) ? null : currencyEvidence(claim, retrievedAt);
         if (currency) {
             seenUrls.add(currency.url.toLowerCase());
             evidence.push(currency);
@@ -1482,7 +1482,7 @@ function fallbackVerdict(claim: ClaimInput, asOf: string, limitation: string): C
     }
 
     const isForecast =
-        /\b(zast[ąa]pi|wejdzie|wejd[ąa]|zostanie|b[ęe]dzie|planuj[ea]|prognoz\w*|przewiduj\w*)\b/iu.test(
+        /(?<![\p{L}])(zast[ąa]pi|wejdzie|wejd[ąa]|zostanie|b[ęe]dzie|b[ęe]d[ąa]|przyjmie|przyjm[ąa]|planuj[eąa]|zamierza|prognoz\p{L}*|przewiduj\p{L}*)(?![\p{L}])/iu.test(
             `${claim.text} ${claim.quote ?? ""}`,
         );
 

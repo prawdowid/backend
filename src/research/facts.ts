@@ -345,7 +345,20 @@ export function capitalEvidence(claim: ClaimInput, retrievedAt: string): Evidenc
  * One deterministic answer for the facts we can settle without search.
  * Returns null when the claim is outside these small tables.
  */
+/** Future tense / plans: today's table cannot settle what will happen. */
+const FUTURE_RE =
+    /(?<![\p{L}])(przyjmie|przyjm[ąa]|wejdzie|wejd[ąa]|zostanie|zostan[ąa]|b[ęe]dzie|b[ęe]d[ąa]|planuje|planuj[ąa]|zamierza|will|plans?\s+to|going\s+to)(?![\p{L}])/iu;
+
+export function isFutureClaim(claim: ClaimInput, retrievedAt: string): boolean {
+    const mode = (claim.fact?.m ?? "").toLowerCase();
+    if (mode === "planned" || mode === "hypothetical") return true;
+    const year = Number(/^(\d{4})/.exec(claim.fact?.t ?? "")?.[1]);
+    if (year && year > Number(retrievedAt.slice(0, 4) || new Date().getFullYear())) return true;
+    return FUTURE_RE.test(`${claim.text} ${claim.quote ?? ""} ${claim.fact?.p ?? ""}`);
+}
+
 export function commonFactEvidence(claim: ClaimInput, retrievedAt: string): Evidence | null {
+    if (isFutureClaim(claim, retrievedAt || new Date().toISOString())) return null;
     return (
         membershipEvidence(claim, retrievedAt) ??
         capitalEvidence(claim, retrievedAt) ??
