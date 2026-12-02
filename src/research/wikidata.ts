@@ -310,7 +310,13 @@ type RawSearchEntities = {
     }>;
 };
 
+/** Longest retry wait that still fits the per-claim research budget. */
+const MAX_RETRY_WAIT_MS = 3000;
+/** While rate-limited, fail fast instead of sleeping through the claim's budget. */
+let cooldownUntil = 0;
+
 async function api<T>(params: Record<string, string>): Promise<T> {
+    if (Date.now() < cooldownUntil) throw new Error("Wikidata rate-limited (cooldown)");
     const url = new URL(API_ENDPOINT);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     url.searchParams.set("format", "json");
@@ -338,7 +344,14 @@ async function api<T>(params: Record<string, string>): Promise<T> {
             const retryAfter = Number(response.headers.get("retry-after"));
             const wait = Number.isFinite(retryAfter) && retryAfter > 0
                 ? retryAfter * 1000
-                : 2500 * (attempt + 1);
+                : 1000 * (attempt + 1);
+            // A long Retry-After used to sleep past the 20 s per-claim timeout,
+            // which discarded every piece of evidence already collected.
+            if (wait > MAX_RETRY_WAIT_MS) {
+                cooldownUntil = Date.now() + wait;
+                debug(`HTTP ${response.status}, cooldown ${wait} ms`);
+                throw new Error(`Wikidata HTTP ${response.status} (cooldown)`);
+            }
             debug(`HTTP ${response.status}, retry in ${wait} ms`);
             await sleep(wait);
             continue;
