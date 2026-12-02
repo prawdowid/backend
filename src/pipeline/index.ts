@@ -123,11 +123,10 @@ RULES
 3. One claim = one subject-predicate-object relation. Split conjunctions and counts.
 3a. If a sentence joins facts with "i", "oraz", "ale", "natomiast" or "a także", emit a separate claim for EACH conjunct. Never merge them into one claim.
 4. Only what the text says. No outside knowledge, no corrections, no invented dates.
-4a. QUESTION INPUT: if <ARTICLE> is a question (starts with "Czy", "Does", "Is", "Did", "Czyżby" or ends with "?"), do NOT answer it. Extract the proposition the question asks about as one claim, with the asked value in "o". Keep "q" as the exact question text.
-    "Czy Wrocław wydaje na komunikację 700 mln zł?" -> {"s":"Wrocław","p":"spending_on_transport","o":"700 mln zł"}
-    "Czy Polska przyjęła euro w 2010?" -> {"s":"Polska","p":"adopted_currency","o":"euro w 2010"}
+4a. QUESTION INPUT: if a sentence in <ARTICLE> is a yes/no question ("Czy ...?", "Is ...?", "Did ...?"), do NOT answer it. Extract exactly the claim you would extract from the same sentence written as a statement: same "s", same "p", same "o", date in "t". The question form must not change the claim. Never set "m" or "neg" because of the question form. Keep "q" as the exact question text.
+    "Czy Polska przystąpiła do NATO w 2004 roku?" -> {"s":"Polska","p":"joined","o":"NATO","t":"2004"}
+    "Czy Rafał Brzoska został postrzelony w Warszawie?" -> {"s":"Rafał Brzoska","p":"was_shot","o":"Warszawa"}
     "Czy Demagog sprawdził tezę X?" -> {"s":"Demagog","p":"fact_checked","o":"X"}
-    "Czy ten film pokazywał protest w 2026?" -> {"s":"film","p":"shows_event","o":"protest w 2026"}
     A question is in scope even though it asserts nothing. Never emit an answer as a claim.
 5. Keep hedging: source goes to "by", stance to "m". A reported claim belongs to the source, not the outlet.
 6. Resolve relative dates ("w piątek", "w sobotę", "w czwartym kwartale") to absolute "t" using "date". If impossible, omit "t".
@@ -216,6 +215,50 @@ const INJECTION_PATTERNS = [
 /** Heuristic only: content is always treated as data regardless of this flag. */
 export function detectInjection(text: string): boolean {
     return INJECTION_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/** Openers that turn a Polish statement into a yes/no question, longest first. */
+const YES_NO_OPENER =
+    /^(?:czy\s+(?:to\s+)?(?:prawda|prawdą\s+jest|jest\s+prawdą|możliwe|prawdą)\s*,?\s*(?:że|ze)\s+|czy(?:żby|zby)?\s+)/iu;
+/** English yes/no questions invert word order; dropping "?" would not give a statement. */
+const EN_AUX_OPENER =
+    /^(?:is|are|was|were|do|does|did|has|have|had|can|could|will|would|should)\b/iu;
+/** Wh-questions ask for a value, not a truth judgement; they stay for the LLM. */
+const WH_OPENER =
+    /^(?:kto|kogo|komu|kim|co|czego|czym|kiedy|gdzie|skąd|dokąd|ile|ilu|jak|jaki|jaka|jakie|jakich|który|która|które|których|dlaczego|czemu|po\s+co|who|what|when|where|why|how|which)\b/iu;
+
+/**
+ * A single yes/no question becomes the statement it asks about:
+ *   "Czy Polska przystąpiła do NATO w 2004 roku?" -> "Polska przystąpiła do NATO w 2004 roku."
+ *
+ * Extracting from the question form produced different claims than the same
+ * sentence written as a statement (the asked value ended up in the predicate,
+ * the object stayed inflected: "joined_nato|2004", "w Warszawie"). Different
+ * claims meant different cache keys, missed deterministic facts and lower
+ * confidence. Polish keeps the word order, so dropping "Czy" and "?" is exact.
+ * Multi-sentence texts and wh-questions are left untouched.
+ */
+export function questionToStatement(text: string): string {
+    // "X. Czy to prawda?" / "X, prawda?" asks about X.
+    const original = text.trim();
+    const trimmed = original.replace(/[\s,.;:!-]+(?:czy\s+to\s+(?:prawda|możliwe)|czy\s+tak\s+jest|prawda)\s*\?+\s*$/iu, ".");
+    if (trimmed.length === 0 || trimmed.length > 400) return text;
+    // One sentence only: no terminal punctuation before the end.
+    if (/[.!?]\s+\S/u.test(trimmed)) return text;
+
+    const opener = YES_NO_OPENER.exec(trimmed);
+    const endsWithQuestionMark = /\?+\s*$/u.test(trimmed);
+    if (!opener && !endsWithQuestionMark) {
+        // Only the tag question was removed: the rest is already a statement.
+        return trimmed !== original && trimmed.length >= 4 ? trimmed : text;
+    }
+    if (!opener && (WH_OPENER.test(trimmed) || EN_AUX_OPENER.test(trimmed))) return text;
+
+    let body = opener ? trimmed.slice(opener[0].length) : trimmed;
+    body = body.replace(/[?\s]+$/u, "").trim();
+    if (body.length < 3 || WH_OPENER.test(body)) return text;
+
+    return `${body[0]!.toUpperCase()}${body.slice(1)}.`;
 }
 
 function activeAt(entry: CachedClaim, asOf: string): boolean {
@@ -356,6 +399,8 @@ export async function runPipeline(
 ): Promise<PipelineResult> {
     const asOf = options.asOf ?? new Date().toISOString().slice(0, 10);
     const injectionSuspected = detectInjection(text);
+    // "Czy X?" and "X." must take the same path; see questionToStatement.
+    text = questionToStatement(text);
     let stage = Date.now();
 
     // Stage 1: gate on the raw text.

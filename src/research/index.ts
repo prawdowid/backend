@@ -389,7 +389,9 @@ async function wikipediaViaJina(url: string): Promise<string> {
         headers: {
             accept: "text/plain",
         },
-        signal: AbortSignal.timeout(20_000),
+        // Must stay well under the 20 s per-claim budget, or a slow reader
+        // discards every piece of evidence the claim already has.
+        signal: AbortSignal.timeout(8000),
     });
 
     if (!response.ok) throw new Error(`Jina ${response.status}`);
@@ -752,6 +754,48 @@ function decide(params: {
 
 type OneClaimResult = { verdict: ClaimVerdict; googleUsed: boolean };
 
+/** Evidence collected so far; shared with the caller so a timeout does not lose it. */
+type ResearchSink = { evidence: Evidence[]; limitations: string[]; reviewVerdicts: Verdict[] };
+
+/**
+ * Verdict from whatever research collected before the per-claim timeout.
+ * Without this, one slow source (rate-limited Wikidata, a hanging page fetch)
+ * threw away evidence that other sources had already found.
+ */
+function partialVerdict(claim: ClaimInput, asOf: string, sink: ResearchSink, limitation: string): ClaimVerdict {
+    const evidence = [...sink.evidence];
+    if (evidence.length === 0) return fallbackVerdict(claim, asOf, limitation);
+
+    const supports = evidence.filter((item) => item.relation === "supports");
+    const refutes = evidence.filter((item) => item.relation === "refutes");
+    const priority: Verdict[] = ["false", "misleading", "confirmed"];
+    const decision = decide({
+        factCheckVerdict: priority.find((value) => sink.reviewVerdicts.includes(value)) ?? null,
+        independentSupports: new Set(supports.map((item) => hostOf(item.url))).size,
+        hasPrimarySupport: supports.some((item) => item.type === "primary"),
+        supports,
+        refutes,
+        hasAnyEvidence: true,
+        notVerifiable: false,
+    });
+    const limitations = [...sink.limitations, limitation];
+    if (!evidence.some((item) => item.type === "primary")) limitations.push("Brak źródła pierwotnego.");
+    const confidence = roundConfidence(decision.confidence);
+
+    return {
+        id: claim.id,
+        claim: claimTextFor(claim),
+        verdict: decision.verdict,
+        confidence,
+        strength: strengthOf(confidence),
+        reasoning: decision.reasoning,
+        evidence,
+        limitations: [...new Set(limitations)],
+        asOf,
+        cached: false,
+    };
+}
+
 function fallbackVerdict(claim: ClaimInput, asOf: string, limitation: string): ClaimVerdict {
     const limitations = [limitation];
     if (!limitations.includes("Brak źródła pierwotnego.")) limitations.push("Brak źródła pierwotnego.");
@@ -811,10 +855,11 @@ function fallbackVerdict(claim: ClaimInput, asOf: string, limitation: string): C
 
     async function researchOne(
     claim: ClaimInput,
-    ctx: { offline: boolean; asOf: string; deadline: number },
+    ctx: { offline: boolean; asOf: string; deadline: number; sink?: ResearchSink },
 ): Promise<OneClaimResult> {
-    const limitations: string[] = [];
-    const evidence: Evidence[] = [];
+    const sink = ctx.sink ?? { evidence: [], limitations: [], reviewVerdicts: [] };
+    const limitations = sink.limitations;
+    const evidence = sink.evidence;
     const seenUrls = new Set<string>();
     const retrievedAt = new Date().toISOString();
 
@@ -1120,7 +1165,7 @@ function fallbackVerdict(claim: ClaimInput, asOf: string, limitation: string): C
 
     // --- b) Google Fact Check ---------------------------------------------
     let googleUsed = false;
-    const reviewVerdicts: Verdict[] = [];
+    const reviewVerdicts = sink.reviewVerdicts;
     const reviewUrls = new Set<string>();
 
     if (ctx.offline) {
@@ -1547,24 +1592,27 @@ export async function researchClaims(
                 continue;
             }
 
+            const sink: ResearchSink = { evidence: [], limitations: [], reviewVerdicts: [] };
+            let timer: ReturnType<typeof setTimeout> | undefined;
             try {
                 const result = await Promise.race([
-                    researchOne(claim, { offline, asOf, deadline }),
+                    researchOne(claim, { offline, asOf, deadline, sink }),
                     new Promise<OneClaimResult>((resolve) => {
-                        setTimeout(
+                        timer = setTimeout(
                             () =>
                                 resolve({
-                                    verdict: fallbackVerdict(
+                                    verdict: partialVerdict(
                                         claim,
                                         asOf,
-                                        "Przekroczono limit czasu researchu.",
+                                        sink,
+                                        "Przekroczono limit czasu researchu; werdykt oparto na źródłach zebranych do tej chwili.",
                                     ),
                                     googleUsed: false,
                                 }),
                             20_000,
                         );
                     }),
-                ]);
+                ]).finally(() => clearTimeout(timer));
                 if (result.googleUsed) googleUsed = true;
                 verdicts[index] = result.verdict;
             } catch {
