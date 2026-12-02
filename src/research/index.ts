@@ -1249,7 +1249,9 @@ function fallbackVerdict(claim: ClaimInput, asOf: string, limitation: string): C
         )
             .map((query) => query.trim())
             .filter((query, index, all) => query.length > 0 && all.indexOf(query) === index)
-            .slice(0, 3);
+            // The natural sentence is added on top of the previous three queries,
+            // not instead of one: SPO queries still surface some reviews.
+            .slice(0, 4);
 
         const parents: FactCheckClaim[] = [];
         const seenTexts = new Set<string>();
