@@ -283,6 +283,64 @@ export function headOfGovernmentEvidence(
     };
 }
 
+/** Capitals as country -> [capital display name, accepted spellings]. */
+const CAPITALS: Record<string, { country: string; capital: string; match: string[]; aliases: string[] }> = {
+    pl: { country: "Polska", capital: "Warszawa", match: ["warszaw", "warsaw"], aliases: ["polska", "polski", "polsce", "poland", "rzeczpospolita"] },
+    ua: { country: "Ukraina", capital: "Kijów", match: ["kijow", "kijów", "kyiv", "kiev", "kijowie"], aliases: ["ukraina", "ukrainy", "ukrainie", "ukraine"] },
+    de: { country: "Niemcy", capital: "Berlin", match: ["berlin"], aliases: ["niemcy", "niemiec", "germany"] },
+    ru: { country: "Rosja", capital: "Moskwa", match: ["moskw", "moscow"], aliases: ["rosja", "rosji", "russia"] },
+    cz: { country: "Czechy", capital: "Praga", match: ["prag", "prague"], aliases: ["czechy", "czech"] },
+    lt: { country: "Litwa", capital: "Wilno", match: ["wilno", "wilnie", "vilnius"], aliases: ["litwa", "litwy", "lithuania"] },
+    by: { country: "Białoruś", capital: "Mińsk", match: ["mińsk", "minsk"], aliases: ["białoruś", "bialorus", "białorusi", "belarus"] },
+    fr: { country: "Francja", capital: "Paryż", match: ["paryż", "paryz", "paris"], aliases: ["francja", "francji", "france"] },
+};
+
+/**
+ * Capital of a country. Covers both orientations the extractor produces:
+ * "Polska | capital | Kraków" and "Kraków | is_capital_of | Polska".
+ * Deterministic on purpose: Wikidata rate limits must not decide the demo case.
+ */
+export function capitalEvidence(claim: ClaimInput, retrievedAt: string): Evidence | null {
+    const fact = claim.fact;
+    if (!fact) return null;
+    const predicate = norm(fact.p).replace(/_/g, " ");
+    const text = norm(`${claim.text} ${claim.quote ?? ""}`);
+    if (!/capital|stolic/.test(`${predicate} ${text}`)) return null;
+    if (/powinien|powinna|powinno|should|ought|nalezy|należy|trzeba|postulat|byla|była|byl(?:\s|$)|był(?:\s|$)|former|dawn/.test(text)) {
+        return null;
+    }
+
+    const subject = norm(fact.s);
+    const object = norm(fact.o);
+    const words = (value: string) => value.split(" ");
+    const countryOf = (value: string) =>
+        Object.values(CAPITALS).find((entry) => words(value).some((word) => entry.aliases.includes(word)));
+
+    // Exactly one side names a known country; the other side is the claimed capital.
+    const bySubject = countryOf(subject);
+    const byObject = countryOf(object);
+    if (Boolean(bySubject) === Boolean(byObject)) return null;
+    const entry = (bySubject ?? byObject)!;
+    const city = bySubject ? object : subject;
+    if (city.length < 3) return null;
+
+    let relation: "supports" | "refutes" = entry.match.some((name) => city.includes(name)) ? "supports" : "refutes";
+    if (fact.neg === true) relation = relation === "supports" ? "refutes" : "supports";
+
+    return {
+        title: `Stolica: ${entry.country}`,
+        publisher: "Wikipedia (pl)",
+        publishedAt: null,
+        retrievedAt,
+        url: `https://pl.wikipedia.org/wiki/${encodeURIComponent(entry.capital)}`,
+        excerpt:
+            `Stolicą państwa ${entry.country} jest ${entry.capital}.` +
+            (relation === "refutes" && fact.neg !== true ? ` Twierdzenie wskazuje inne miasto.` : ""),
+        type: "secondary",
+        relation,
+    };
+}
+
 /**
  * One deterministic answer for the facts we can settle without search.
  * Returns null when the claim is outside these small tables.
@@ -290,6 +348,7 @@ export function headOfGovernmentEvidence(
 export function commonFactEvidence(claim: ClaimInput, retrievedAt: string): Evidence | null {
     return (
         membershipEvidence(claim, retrievedAt) ??
+        capitalEvidence(claim, retrievedAt) ??
         currencyEvidence(claim, retrievedAt) ??
         electionRoundEvidence(claim, retrievedAt) ??
         electionWinnerEvidence(claim, retrievedAt) ??
